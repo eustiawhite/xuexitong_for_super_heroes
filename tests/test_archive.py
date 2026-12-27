@@ -122,7 +122,7 @@ def test_resource_paging_and_nested_courseware(tmp_path):
 
 def test_tasks_are_separate_and_group_status_is_not_assumed():
     a = task_item(
-        dict(id=7, activeType=35, nameOne="论文讲读", userStatus=1, endTime=0),
+        dict(id=7, activeType=35, nameOne="小组海报", userStatus=1, endTime=0),
         "https://mobilelearn.chaoxing.com/",
     )
     assert a["kind"] == "task" and not a["done"] and not a["due_at"]

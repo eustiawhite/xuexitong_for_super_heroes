@@ -4,7 +4,15 @@ from datetime import datetime
 from hashlib import sha256
 import json
 from pathlib import Path
-from .platform import CN_TZ, slugify, is_completed_status
+from tempfile import NamedTemporaryFile
+from .platform import CN_TZ, slugify, is_completed_status, normalize_space
+
+# Earlier versions saved a literal copy of the default on “恢复默认”.
+# Only migrate exact copies of the bundled templates, preserving custom prompts.
+PREVIOUS_DEFAULT_PROMPTS = {
+    "4d26f5910c7ae50d53af724b0e688d264c3921015ef9d2c629903007ecfe2a25",
+    "43b2510a4688f3453dca25d32ee3a134b3fc241004aaeae69fc4f35c8369e825",
+}
 
 
 def now():
@@ -60,6 +68,20 @@ def file_list(folder):
     )
 
 
+def submission_files(folder):
+    """Only a nonblank answer.txt participates in a submission or its digest."""
+    files = file_list(folder)
+    for p in files:
+        if p.name.casefold() == "answer.txt":
+            try:
+                if not normalize_space(p.read_text(encoding="utf-8-sig")):
+                    return [f for f in files if f != p]
+            except (UnicodeDecodeError, OSError):
+                # Still show invalid files so the user can correct them at review.
+                pass
+    return files
+
+
 def state(a, files, at=None):
     overdue = bool(
         a.get("due_at") and (at or now()) > datetime.fromisoformat(a["due_at"])
@@ -74,7 +96,7 @@ def state(a, files, at=None):
     ), overdue
 
 
-def manifest(files):
+def file_hashes(files):
     parts = []
     for path in files:
         with path.open("rb") as f:
@@ -82,7 +104,11 @@ def manifest(files):
             for block in iter(lambda: f.read(1024 * 1024), b""):
                 digest.update(block)
         parts.append((path.name, digest.hexdigest()))
-    return fingerprint(parts)
+    return parts
+
+
+def manifest(files):
+    return fingerprint(file_hashes(files))
 
 
 class Archive:
@@ -111,6 +137,11 @@ class Archive:
         # Older installations had a profile and a first-run flag.
         self.prefs.pop("name", None)
         self.prefs.pop("ready", None)
+        prompt = self.prefs.get("prompt")
+        if isinstance(prompt, str):
+            normalized = prompt.replace("\r\n", "\n").strip()
+            if sha256(normalized.encode()).hexdigest() in PREVIOUS_DEFAULT_PROMPTS:
+                self.prefs.pop("prompt")
 
     def flush(self):
         save(self.db, self.store)
@@ -136,6 +167,43 @@ class Archive:
         if not path.is_relative_to(self.root):
             raise ValueError("目录越界")
         return path
+
+    def answer_file(self, a):
+        folder = self.root / a["folder"] / "submission"
+        if self.path(folder) != folder or not folder.is_dir():
+            raise ValueError("提交目录不可用，请检查 submission 文件夹")
+        matches = [p for p in folder.iterdir() if p.name.casefold() == "answer.txt"]
+        path = matches[0] if matches else folder / "answer.txt"
+        if len(matches) > 1 or path.is_symlink() or (matches and not path.is_file()):
+            raise ValueError("请确认提交目录下只有一个普通文件 answer.txt")
+        if not matches:
+            return path, {"text": "", "version": "missing"}
+        raw = path.read_bytes()
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ValueError("请先将 answer.txt 另存为 UTF-8 再编辑") from exc
+        return path, {"text": text, "version": sha256(raw).hexdigest()}
+
+    def save_answer(self, a, text, version):
+        if not isinstance(text, str):
+            raise ValueError("缺少正文内容")
+        path, old = self.answer_file(a)
+        if old["version"] != version:
+            raise ValueError("answer.txt 已被其他程序修改。请先复制当前编辑内容，再重新打开核对")
+        if not normalize_space(text):
+            text = ""
+        if old["text"] == text:
+            return
+        # Ignore unfinished writes in submission lists, including after a crash.
+        tmp = NamedTemporaryFile(dir=path.parent, prefix="~$", delete=False)
+        staged = Path(tmp.name)
+        try:
+            with tmp:
+                tmp.write(text.encode("utf-8"))
+            staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
 
     def merge_courses(self, records):
         if not records:
@@ -185,7 +253,7 @@ class Archive:
         if not readme.exists():
             save(
                 readme,
-                "把最终文件放在此处。answer.txt 为 UTF-8 作答正文。仅处理本层文件，README.txt 不上传。正式提交前请在作业清单中核对并确认。",
+                "把最终文件放在此处。只交附件时可不建或留空 answer.txt。在线正文用 UTF-8 的 answer.txt。仅处理本层文件，README.txt 不上传。正式提交前请在作业清单中核对并确认。",
             )
         return base
 
@@ -253,7 +321,7 @@ class Archive:
         )
 
     def public_item(self, a):
-        files = file_list(self.path(a["folder"] + "/submission"))
+        files = submission_files(self.path(a["folder"] + "/submission"))
         status, late = state(a, files)
         return {
             **{

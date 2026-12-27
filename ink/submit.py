@@ -1,13 +1,14 @@
 """学习通标准作业的暂存与正式提交。"""
 
 import html
+from hashlib import sha256
 import json
 import re
 from typing import Any
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 from playwright.async_api import Page, TimeoutError as PlaywrightTimeout
-from .archive import file_list, manifest, save, state, fingerprint
+from .archive import submission_files, file_hashes, manifest, save, state, fingerprint
 from .platform import normalize_space, check_url
 
 
@@ -38,7 +39,63 @@ async def guard_draft(route):
     await route.fallback()
 
 
+def legacy_files_match(saved, prior, attachments):
+    """Prove that only answer.txt changed using the old byte-exact receipt."""
+    names = saved.get("files", [])
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return False
+    answers = [n for n in names if n.casefold() == "answer.txt"]
+    if len(answers) != 1 or [n for n in names if n != answers[0]] != [
+        p.name for p in attachments
+    ]:
+        return False
+    hashes = dict(file_hashes(attachments))
+    # innerText omits a final newline; old receipts also included BOM and CRLF.
+    endings = ("", "\n", "\n\n") if prior["text"] else ("", " ", "  ", "\n", " \n")
+    for end in endings:
+        for sep in ("\n", "\r\n"):
+            text = (prior["text"] + end).replace("\n", sep)
+            for encoding in ("utf-8", "utf-8-sig"):
+                hashes[answers[0]] = sha256(text.encode(encoding)).hexdigest()
+                if fingerprint([(n, hashes[n]) for n in names]) == saved.get("digest"):
+                    return True
+    return False
+
+
+def check_prior(saved, uid, expected, prior, attachments, text):
+    """Return True only when a verified earlier draft needs its body cleared."""
+    if not isinstance(saved, dict) or saved.get("id") != uid:
+        raise ValueError(
+            "平台已有作答，但本机没有对应的草稿回执。已保留原内容，请在学习通核对"
+        )
+    if saved.get("answer") != fingerprint(prior):
+        raise ValueError("平台已有作答，正文或附件与上次暂存的版本不同，已停止以免覆盖")
+    if saved.get("digest") == expected:
+        if normalize_space(prior["text"]) != normalize_space(text):
+            raise ValueError("平台草稿正文与要交的正文不一致，已停止")
+        return False
+    if text or not attachments:
+        raise ValueError("本地正文或附件已修改，无法沿用旧草稿，请在学习通核对")
+    cards = prior["files"]
+    if (
+        prior["media"]
+        or not all(identity for _, identity in cards)
+        or sorted(n or "" for n, _ in cards) != sorted(p.name for p in attachments)
+    ):
+        raise ValueError("无法核实每个附件的名称和平台编号，已保留原草稿")
+    if "attachment_digest" in saved:
+        match = saved["attachment_digest"] == expected
+    else:
+        match = legacy_files_match(saved, prior, attachments)
+    if not match:
+        raise ValueError("本地附件已变动或旧回执无法核实附件内容，已保留平台草稿")
+    return bool(prior["text"])
+
+
 class SubmissionService:
+    def __init__(self, *, allow_clear=False):
+        self.allow_clear = allow_clear
+
     async def send(self, ctx, db, a, expected):
         return await self._run(ctx, db, a, expected, draft=False)
 
@@ -49,7 +106,7 @@ class SubmissionService:
         if a.get("id") in db.trash:
             raise ValueError("此项已移入回收站，请先恢复")
         folder = db.path(a["folder"])
-        files = file_list(db.path(a["folder"] + "/submission"))
+        files = submission_files(db.path(a["folder"] + "/submission"))
         if not files or manifest(files) != expected:
             raise ValueError("文件已变动，请重新核对")
         if state(a, files)[0] != "待拍板" or a["kind"] != "work":
@@ -68,7 +125,7 @@ class SubmissionService:
             "",
         )
         attachments = [p for p in files if p.name.lower() != "answer.txt"]
-        if not attachments and not text.strip():
+        if not attachments and not normalize_space(text):
             raise ValueError("没有可提交内容")
         page = await ctx.new_page()
         result = folder / "result"
@@ -113,25 +170,32 @@ class SubmissionService:
                 buttons = await self._find_submit_buttons(page)
                 if not buttons:
                     raise ValueError("未找到提交按钮，已停止")
-            if manifest(file_list(folder / "submission")) != expected:
+            if manifest(submission_files(folder / "submission")) != expected:
                 raise ValueError("文件内容已变动")
             prior = await self._answer(page)
             receipt = result / "draft.json"
-            if prior["present"]:
-                saved = (
-                    json.loads(receipt.read_text(encoding="utf8"))
-                    if receipt.exists()
-                    else {}
-                )
-                if (
-                    saved.get("digest") != expected
-                    or saved.get("answer") != fingerprint(prior)
-                    or saved.get("id") != a["id"]
-                ):
-                    raise ValueError(
-                        "平台已有作答，无法确认与本地文件一致，请在学习通核对"
+            uploaded = {}
+            cleared = False
+            reused = prior["present"]
+            if reused:
+                try:
+                    saved = (
+                        json.loads(receipt.read_text(encoding="utf8"))
+                        if receipt.exists()
+                        else {}
                     )
-                if draft:
+                except (OSError, ValueError) as exc:
+                    raise ValueError("无法读取本机草稿回执，未覆盖已有作答") from exc
+                cleared = check_prior(
+                    saved, a["id"], expected, prior, attachments, text
+                )
+                if cleared:
+                    if not self.allow_clear:
+                        raise ValueError(
+                            "本地只交附件，平台草稿仍有正文。请在作业详情核对并确认清除旧正文"
+                        )
+                    await self._clear_body(page, prior)
+                elif draft:
                     return "已核对学习通已保存的同一份草稿，未重复上传"
             else:
                 if text.strip():
@@ -143,17 +207,26 @@ class SubmissionService:
                     attachments
                 ):
                     raise ValueError("无法确认所有附件已上传，已停止")
-            if draft:
-                answer = await self._answer(page)
-                if (
-                    not answer["present"]
-                    or len(answer["files"]) != len(attachments)
-                    or normalize_space(answer["text"]) != normalize_space(text)
-                    or manifest(file_list(folder / "submission")) != expected
-                ):
+            verified = file_hashes(submission_files(folder / "submission"))
+            if fingerprint(verified) != expected:
+                raise ValueError("本地文件已变动，未点击暂存或提交")
+            answer = await self._answer(page)
+            if normalize_space(answer["text"]) != normalize_space(text):
+                raise ValueError("页面正文与 answer.txt 不一致，未点击暂存或提交")
+            if draft or reused or uploaded.get("via") == "UEditor 附件":
+                if len(answer["files"]) != len(attachments):
                     raise ValueError(
-                        "无法核实草稿正文或附件，请到学习通检查，未点击暂存"
+                        f"编辑器中有 {len(answer['files'])} 个附件，预期 {len(attachments)} 个，已停止"
                     )
+                if not answer["present"] or answer["media"]:
+                    raise ValueError("编辑器内容为空或包含未核实的媒体，已停止")
+                if sorted(n or "" for n, _ in answer["files"]) != sorted(
+                    p.name for p in attachments
+                ):
+                    raise ValueError("页面附件名称与本地清单不一致，未点击暂存或提交")
+                if reused and answer["files"] != prior["files"]:
+                    raise ValueError("核对时平台附件发生变化，已停止")
+            if draft:
                 try:
                     async with page.expect_response(
                         lambda r: r.request.method == "POST" and draft_endpoint(r.url),
@@ -179,13 +252,27 @@ class SubmissionService:
                         id=a["id"],
                         digest=expected,
                         answer=fingerprint(answer),
+                        attachment_digest=fingerprint(
+                            [
+                                pair
+                                for pair in verified
+                                if pair[0].casefold() != "answer.txt"
+                            ]
+                        ),
                         files=[p.name for p in files],
                     ),
                 )
+                if cleared:
+                    return "学习通已保存仅含附件的草稿，旧正文已清除，尚未正式提交"
                 return "学习通已保存草稿，尚未正式提交"
             await self._save_page(page, result, "before_submit")
-            if not buttons or manifest(file_list(folder / "submission")) != expected:
+            if (
+                not buttons
+                or manifest(submission_files(folder / "submission")) != expected
+            ):
                 raise ValueError("未找到提交按钮或文件已改变，已停止")
+            if await self._answer(page) != answer:
+                raise ValueError("核对后页面作答发生变化，未点击提交")
             await buttons[0][0].click()
             await page.wait_for_timeout(900)
             await self._confirm_modal(page)
@@ -209,6 +296,52 @@ class SubmissionService:
         finally:
             await page.close()
 
+    async def _clear_body(self, page, prior):
+        # Leave the live upload cards in place, including their editor wrappers.
+        ok = await page.evaluate(
+            r"""prior => {
+            const editor = Object.values(window.UE?.instants || {})[0];
+            const root = editor?.body;
+            if (!root || !root.isConnected) return false;
+            const cards = Array.from(root.querySelectorAll("iframe.attach-iframe"));
+            if (!cards.length || cards.length !== prior.files.length ||
+                root.querySelector("img,video,audio,iframe:not(.attach-iframe),object") ||
+                root.innerText.replace(/[\u200b\ufeff]/g, "").trim() !== prior.text ||
+                cards.some((card, i) =>
+                    card.getAttribute("filename") !== prior.files[i][0] ||
+                    (card.getAttribute("objectid") || card.getAttribute("src")) !== prior.files[i][1]
+                )) return false;
+            function retainCards(node) {
+                for (const child of Array.from(node.childNodes)) {
+                    if (cards.includes(child)) continue;
+                    if (cards.some(card => child.contains(card))) retainCards(child);
+                    else child.remove();
+                }
+            }
+            retainCards(root);
+            editor.fireEvent?.("contentchange");
+            editor.sync?.();
+            // Verify the serialized form too, before allowing either action.
+            const field = document.querySelector('textarea[name^="answer"]');
+            for (const html of [editor.getContent?.(), field?.value]) {
+                if (html == null) continue;
+                const template = document.createElement("template");
+                template.innerHTML = html;
+                const saved = template.content;
+                const files = [...saved.querySelectorAll("iframe.attach-iframe")];
+                if (saved.textContent.replace(/[\u200b\ufeff]/g, "").trim() ||
+                    files.length !== cards.length || files.some((card, i) =>
+                        card.getAttribute("filename") !== prior.files[i][0] ||
+                        (card.getAttribute("objectid") || card.getAttribute("src")) !== prior.files[i][1]
+                    )) return false;
+            }
+            return true;
+        }""",
+            prior,
+        )
+        if not ok:
+            raise ValueError("编辑器或原草稿发生变化，无法安全清除旧正文，已停止")
+
     async def _answer(self, page):
         # Compare editor data, including attachment identities, before reusing a draft.
         return await page.evaluate("""() => {
@@ -216,7 +349,8 @@ class SubmissionService:
             const field = [...document.querySelectorAll("textarea,[contenteditable=true]")].find(el => el.getClientRects().length);
             const root = editor?.body || field;
             const isText = root?.tagName === 'TEXTAREA';
-            const text = isText ? root.value : (root?.innerText || "");
+            // UEditor 附件卡片后常带零宽空格，比对与指纹计算前统一剔除以保证草稿一致性可复现
+            const text = (isText ? root.value : (root?.innerText || "")).replace(/[\u200b\ufeff]/g, "");
             const files = [...(root?.querySelectorAll('iframe.attach-iframe') || [])].map(
                 el => [el.getAttribute("filename"), el.getAttribute("objectid") ||
                   el.getAttribute("objectId") || el.getAttribute("src")]);
@@ -468,7 +602,8 @@ class SubmissionService:
                             return ids.length;
                         } catch (e) { return -1; }
                     }""",
-                    html.escape(text).replace("\n", "<br>"),
+                    # quote=False：仅转义 & < >，避免单引号被转成 &#x27; 后被 UEditor 当字面文字显示
+                    html.escape(text, quote=False).replace("\n", "<br>"),
                 )
                 if ue_count and ue_count > 0:
                     info["filled"].append(f"UEditor x{ue_count}")

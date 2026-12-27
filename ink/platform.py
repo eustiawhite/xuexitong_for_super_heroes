@@ -101,7 +101,14 @@ def strip_tags(value: str) -> str:
 
 
 def normalize_space(value: str) -> str:
-    return " ".join((value or "").replace("\xa0", " ").split())
+    # 学习通 UEditor 插入附件后会在正文自动注入零宽空格(U+200B)及 BOM(U+FEFF)，需一并去除
+    return " ".join(
+        (value or "")
+        .replace("\u200b", "")
+        .replace("\ufeff", "")
+        .replace("\xa0", " ")
+        .split()
+    )
 
 
 def slugify(value: str, limit: int = 60) -> str:

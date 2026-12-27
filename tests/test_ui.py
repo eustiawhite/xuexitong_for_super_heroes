@@ -74,7 +74,9 @@ print("hello")
 <img src=x onerror="alert(1)">
 """ % kind
         db.commit_item(db.selected()[0], a, dict(markdown=md, text="示例要求"))
-    (db.path(a["folder"]) / "submission/answer.txt").write_text("sample")
+    submission = db.path(a["folder"]) / "submission"
+    (submission / "answer.txt").write_bytes(b" ")
+    (submission / "report.pdf").write_bytes(b"mock")
 
     async def run():
         async with (
@@ -189,6 +191,8 @@ print("hello")
             await click("withPrompt")
             clip = await page.evaluate("window.copied")
             assert "作业完成说明" in clip and "submission/" in clip
+            assert "不要创建 answer.txt" in clip and "文件本身不会作为附件上传" in clip
+            assert "除非题目或用户明确要求" in clip
             assert clip.count(".\\draft.bat " + a["id"]) == 1
             await click("editPrompt")
             await page.locator("#promptText").fill("自定义说明")
@@ -197,9 +201,19 @@ print("hello")
             assert Archive(tmp_path).prefs["prompt"] == "自定义说明"
             await click("withPrompt")
             assert (await page.evaluate("window.copied")).startswith("自定义说明")
+            await click("editPrompt")
+            await click("resetPrompt")
+            await click("savePrompt")
+            await page.locator("#promptEditor").wait_for(state="hidden")
+            assert "prompt" not in Archive(tmp_path).prefs
+            await click("withPrompt")
+            assert await page.evaluate("window.copied") == clip
             await click("submitPicked")
             await page.locator("#confirm").wait_for()
             assert "已跳过 1 项" in await page.locator("#confirm").inner_text()
+            preview = await page.locator("#confirm").inner_text()
+            assert "仅交附件" in preview and "清除旧正文" in preview
+            assert "report.pdf" in preview and "answer.txt" not in preview
             assert await page.locator(".review-entry").count() == 1
             await click("cancel")
             await page.locator("#search").fill("测试task")
@@ -253,6 +267,45 @@ print("hello")
             assert not any("example.org" in url for url in calls)
             blocked = await client.get(server.ORIGIN + "/api/attachment/" + a["id"] + "/answer.txt")
             assert blocked.status_code == 404
+            actions = page.locator("#detailFiles .buttons")
+            edit = actions.locator('[data-act="editAnswer"]')
+            review = actions.locator('[data-act="review"]')
+            assert await edit.count() == await review.count() == 1
+            assert abs((await edit.bounding_box())["y"] - (await review.bounding_box())["y"]) < 3
+            await edit.click()
+            field = page.locator("#answerText")
+            await field.wait_for()
+            assert await field.input_value() == " "
+            text = "这是正文\nkernel='rbf' & <input>"
+            await field.fill(text)
+            await page.keyboard.press("Control+s")
+            await page.locator("#answerEditor").wait_for(state="hidden")
+            assert (submission / "answer.txt").read_text(encoding="utf8") == text
+            await page.locator('#detailFiles .file[data-act="editAnswer"]').click()
+            await field.wait_for()
+            assert await field.input_value() == text
+            await click("clearAnswer")
+            assert await field.input_value() == ""
+            assert (submission / "answer.txt").read_text(encoding="utf8") == text
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            await page.keyboard.press("Escape")
+            assert await field.is_visible()
+            await click("saveAnswer")
+            await page.locator("#answerEditor").wait_for(state="hidden")
+            assert (submission / "answer.txt").read_bytes() == b""
+            assert (submission / "report.pdf").read_bytes() == b"mock"
+            assert "仅交附件" in await page.locator("#detailFiles").inner_text()
+            dialogs = []
+
+            async def cancel_draft(dialog):
+                dialogs.append(dialog.message)
+                await dialog.dismiss()
+
+            page.once("dialog", cancel_draft)
+            await click("draft")
+            assert "清除旧正文" in dialogs[0] and "report.pdf" in dialogs[0]
+            assert "answer.txt" not in dialogs[0]
+            assert not any(url.endswith("/draft") for url in calls)
             await click("review")
             commit = page.locator("[data-act=commit]")
             assert await commit.is_disabled()

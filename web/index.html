@@ -113,7 +113,7 @@
             <section id="taskInfo" hidden>
               <strong>有些老师会把作业发在「任务」里</strong>
               <p>
-                例如「论文讲读提交处」属于分组任务。一起显示可以减少漏看。关闭「显示任务」只会隐藏这些活动，普通作业仍然显示。
+                例如，老师可能通过分组任务收取小组海报。一起显示可以减少漏看。关闭「显示任务」只会隐藏这些活动，普通作业仍然显示。
               </p>
               <p>按学习通返回的类型编号分类，不根据标题猜测。</p>
               <div id="typeGroups"></div>
@@ -185,6 +185,21 @@
       </div>
     </dialog>
     <dialog id="drawer"></dialog>
+    <dialog id="answerEditor" aria-labelledby="answerTitle">
+      <h2 id="answerTitle">编辑作答正文</h2>
+      <div id="answerWork" class="eyebrow"></div>
+      <p id="answerHint" class="muted">
+        只交附件时留空即可。保存仅修改本机的 answer.txt，不会暂存或提交到学习通。
+      </p>
+      <textarea id="answerText" aria-label="作答正文" aria-describedby="answerHint"
+        placeholder="题目要求在线作答时，在这里填写正文。" autofocus></textarea>
+      <div id="answerStatus" class="muted"></div>
+      <div class="buttons">
+        <button data-act="clearAnswer" class="text">清空正文</button>
+        <button data-act="closeAnswer">取消</button>
+        <button data-act="saveAnswer" class="primary">保存到本机</button>
+      </div>
+    </dialog>
     <dialog id="confirm"></dialog>
     <div id="toast" role="status" hidden></div>
   </body>

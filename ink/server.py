@@ -9,7 +9,7 @@ import time
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
-from .archive import Archive, manifest, file_list
+from .archive import Archive, manifest, file_list, submission_files
 from .platform import check_url, NotAuthenticated, AntiSpiderError
 from .session import Session
 from .sync import Sync, message
@@ -72,6 +72,10 @@ async def index():
 app.mount("/web", StaticFiles(directory=BASE / "web"), name="web")
 
 
+def default_prompt():
+    return (BASE / "AGENT_HOMEWORK_PROMPT.md").read_text(encoding="utf-8-sig").strip()
+
+
 @app.get("/api/state")
 async def snapshot():
     return dict(
@@ -81,9 +85,7 @@ async def snapshot():
         saved=session.path.exists(),
         task_types=TASK_TYPES,
         homework_types=HOMEWORK_TYPES,
-        default_prompt=(BASE / "AGENT_HOMEWORK_PROMPT.md")
-        .read_text(encoding="utf-8-sig")
-        .strip(),
+        default_prompt=default_prompt(),
     )
 
 
@@ -209,16 +211,21 @@ def candidate(uid):
     a = get_entry(db.items, uid)
     if uid in db.trash:
         raise ValueError("此项已移入回收站，请先恢复")
-    if (
-        not db.courses[a["course"]]["active"]
-        or not a["active"]
-        or a["kind"] != "work"
-        or db.public_item(a)["state"] != "待拍板"
-    ):
+    if not db.courses[a["course"]]["active"] or not a["active"] or a["kind"] != "work":
         raise ValueError("仅支持已选课程中待拍板的普通作业")
-    files = file_list(db.path(a["folder"] + "/submission"))
-    if not files or any(not p.stat().st_size for p in files):
-        raise ValueError(a["title"] + " 的提交目录或文件为空")
+    files = submission_files(db.path(a["folder"] + "/submission"))
+    if not files:
+        raise ValueError(a["title"] + " 没有可交内容，请放入附件或填写 answer.txt")
+    if db.public_item(a)["state"] != "待拍板":
+        raise ValueError("仅支持已选课程中待拍板的普通作业")
+    for path in files:
+        if path.name.casefold() == "answer.txt":
+            try:
+                path.read_text(encoding="utf-8-sig")
+            except UnicodeDecodeError as exc:
+                raise ValueError("请将 answer.txt 另存为 UTF-8，或只放附件") from exc
+        elif not path.stat().st_size:
+            raise ValueError(f"{a['title']} 的附件 {path.name} 是空文件，请检查后再试")
     return a, files
 
 
@@ -242,18 +249,21 @@ def prepare(v):
                 course=db.courses[a["course"]]["name"],
                 due_at=a.get("due_at"),
                 late=db.public_item(a)["late"],
+                attachments_only=all(p.name.casefold() != "answer.txt" for p in files),
                 files=[{"name": p.name, "size": p.stat().st_size} for p in files],
             )
         )
     return entries, digests
 
 
-async def draft(a, digest):
+async def draft(a, digest, allow_clear):
     await session.client()
-    return await SubmissionService().draft(session.ctx, db, a, digest)
+    return await SubmissionService(allow_clear=allow_clear).draft(
+        session.ctx, db, a, digest
+    )
 
 
-async def submit(digests):
+async def submit(digests, clear_ids):
     await session.client()
     job.update(total=len(digests), results=[], current=0)
     successes = 0
@@ -263,7 +273,8 @@ async def submit(digests):
         job.update(current=i, message="正在提交 " + label)
         try:
             candidate(uid)
-            result = await SubmissionService().send(session.ctx, db, a, digest)
+            service = SubmissionService(allow_clear=uid in clear_ids)
+            result = await service.send(session.ctx, db, a, digest)
         except (NotAuthenticated, AntiSpiderError) as exc:
             job["results"].append(label + " · " + message(exc))
             raise
@@ -286,7 +297,10 @@ def dispatch(op, v):
             prompt = str(v["prompt"]).strip()
             if not prompt or len(prompt) > 20000:
                 raise ValueError("提示词请输入 1 到 20000 个字符")
-            db.prefs["prompt"] = prompt
+            if prompt.replace("\r\n", "\n") == default_prompt():
+                db.prefs.pop("prompt", None)
+            else:
+                db.prefs["prompt"] = prompt
         for k in ("show_tasks", "old_first"):
             if k in v:
                 db.prefs[k] = bool(v[k])
@@ -324,6 +338,17 @@ def dispatch(op, v):
         return {}
     if job["busy"]:
         raise ValueError("请等当前操作完成")
+    if op in ("answer", "save-answer"):
+        a = get_entry(db.items, uid)
+        if uid in db.trash or a["kind"] != "work":
+            raise ValueError("请在普通作业详情中编辑正文")
+        if op == "answer":
+            return db.answer_file(a)[1]
+        db.save_answer(a, v.get("text"), v.get("version"))
+        for token, (digests, _) in list(approval.items()):
+            if uid in digests:
+                del approval[token]
+        return db.public_item(a)
     if op in ("selection", "sync", "logout", "login", "refresh", "draft"):
         approval.clear()
     if op == "logout":
@@ -365,7 +390,12 @@ def dispatch(op, v):
             raise ValueError("提交目录已变化，请重新核对")
         if v.get("upload") is not True:
             raise ValueError("请先确认上传并暂存")
-        return begin(draft, a, manifest(files))
+        allow_clear = (
+            v.get("clear_text") is True
+            and "files" in v
+            and all(p.name.casefold() != "answer.txt" for p in files)
+        )
+        return begin(draft, a, manifest(files), allow_clear)
     if op == "review":
         entries, digests = prepare(v)
         token = secrets.token_urlsafe(24)
@@ -383,10 +413,16 @@ def dispatch(op, v):
             or time.monotonic() > expiry
         ):
             raise ValueError("确认已过期，请重新核对")
-        _, digests = prepare(v)
+        entries, digests = prepare(v)
         if digests != expected:
             raise ValueError("文件已变动，请重新核对")
-        return begin(submit, digests)
+        allowed = {e["id"] for e in entries if e["attachments_only"]}
+        clear_ids = v.get("clear_ids", [])
+        if not isinstance(clear_ids, list) or any(
+            not isinstance(uid, str) or uid not in allowed for uid in clear_ids
+        ):
+            raise ValueError("仅交附件的作业清单已变化，请重新核对")
+        return begin(submit, digests, set(clear_ids))
     raise ValueError("无此操作")
 
 

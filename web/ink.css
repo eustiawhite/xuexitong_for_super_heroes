@@ -1045,23 +1045,28 @@ button.discard:hover {
   cursor: pointer;
 }
 #promptEditor,
+#answerEditor,
 #confirm {
   width: min(94vw, 680px);
   border-radius: 16px;
   max-height: 90dvh;
 }
 #promptEditor h2,
+#answerEditor h2,
 #confirm h2 {
   margin-top: 0;
 }
 #promptEditor .buttons,
+#answerEditor .buttons,
 #confirm .buttons {
   justify-content: flex-end;
 }
-#promptEditor .text {
+#promptEditor .text,
+#answerEditor .text {
   margin-right: auto;
 }
-#promptText {
+#promptText,
+#answerText {
   display: block;
   width: 100%;
   height: 49dvh;
@@ -1072,6 +1077,24 @@ button.discard:hover {
   line-height: 1.8;
   color: inherit;
   resize: vertical;
+}
+#answerWork {
+  overflow-wrap: anywhere;
+}
+#answerHint {
+  margin: 5px 0 14px;
+}
+#answerEditor .buttons .text {
+  border: none;
+  background: transparent;
+}
+#answerStatus {
+  margin-top: 8px;
+  text-align: right;
+}
+#answerText:focus {
+  outline: 2px solid var(--gold);
+  outline-offset: 1px;
 }
 .review-entry {
   margin: 15px 0;
@@ -1110,6 +1133,7 @@ button.discard:hover {
     font-size: 12px;
   }
   #promptEditor,
+  #answerEditor,
   #confirm {
     padding: 18px;
   }

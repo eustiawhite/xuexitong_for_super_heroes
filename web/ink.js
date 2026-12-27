@@ -54,14 +54,9 @@ const pill = (a) =>
   '<span class="state s' + states.indexOf(a.state) + '">' + a.state + "</span>";
 function toast(msg) {
   const node = $("toast");
-  ($("promptEditor").open
-    ? $("promptEditor")
-    : $("confirm").open
-      ? $("confirm")
-      : $("drawer").open
-        ? $("drawer")
-        : document.body
-  ).append(node);
+  const active = ["answerEditor", "promptEditor", "confirm", "drawer"]
+    .map($).find((d) => d.open);
+  (active || document.body).append(node);
   node.textContent = msg;
   node.hidden = false;
   clearTimeout(toastTimer);
@@ -660,12 +655,86 @@ function list() {
       btn("courses", "查看课程", "", "text"),
     );
 }
+const onlyAttachments = (a) =>
+  a.submission.length > 0 &&
+  !a.submission.some((n) => n.toLowerCase() === "answer.txt");
+const clearNotice =
+  "仅交附件。若本程序上次保存的草稿还有正文，确认后将清除旧正文，保留已核实的附件。";
+const editor = $("answerEditor");
+const answerText = $("answerText");
+const saveAnswer = editor.querySelector('[data-act="saveAnswer"]');
+let editing;
+const dirtyAnswer = () => editing && answerText.value !== editing.original;
+function updateAnswer() {
+  const text = answerText.value.replace(/[\u200b\ufeff]/g, "").trim();
+  $("answerStatus").textContent = text
+    ? Array.from(text).length + " 字符 · 将填入学习通作答框"
+    : "无正文 · 只交附件时无需填写";
+  saveAnswer.disabled = !dirtyAnswer() || editing.saving;
+  editor.querySelector('[data-act="clearAnswer"]').disabled =
+    !answerText.value || editing.saving;
+}
+async function editAnswer(id) {
+  const result = await api("answer", { id });
+  if (current !== id || !$("drawer").open || editor.open) return;
+  const a = data.items.find((x) => x.id === id);
+  $("answerWork").textContent = a.title;
+  answerText.value = result.text;
+  editing = { id, version: result.version, original: answerText.value };
+  updateAnswer();
+  editor.showModal();
+  answerText.focus();
+  answerText.setSelectionRange(0, 0);
+}
+function closeAnswer() {
+  if (editing.saving) return;
+  if (dirtyAnswer() && !window.confirm("放弃未保存的正文修改？")) return;
+  editor.close();
+}
+editor.oncancel = (event) => {
+  event.preventDefault();
+  closeAnswer();
+};
+window.addEventListener("beforeunload", (event) => {
+  if (!editor.open || !dirtyAnswer()) return;
+  event.preventDefault();
+  event.returnValue = true;
+});
+answerText.oninput = updateAnswer;
+answerText.onkeydown = (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+    event.preventDefault();
+    saveAnswer.click();
+  }
+};
+async function storeAnswer() {
+  if (!dirtyAnswer() || editing.saving) return;
+  const { id, version } = editing;
+  editing.saving = answerText.readOnly = true;
+  updateAnswer();
+  try {
+    const item = await api("save-answer", { id, version, text: answerText.value });
+    editor.close();
+    preview.delete(id);
+    if ($("drawer").open && current === id) {
+      Object.assign(data.items.find((a) => a.id === id), item);
+      $("detailState").innerHTML = pill(item);
+      submissions(item);
+    }
+    toast("已保存到本机，学习通上的作答未更改");
+  } finally {
+    editing.saving = answerText.readOnly = false;
+    updateAnswer();
+  }
+  await load();
+}
 function submissions(a) {
   $("detailFiles").innerHTML =
     (a.submission
       .map(
-        (n) =>
-          '<button class="file text" data-act="file" data-id="' +
+        (n) => a.kind === "work" && n.toLowerCase() === "answer.txt"
+          ? btn("editAnswer", n + "（正文）", a.id, "file text")
+          : '<button class="file text" data-act="file" data-id="' +
           a.id +
           '" data-name="' +
           esc(n) +
@@ -675,10 +744,15 @@ function submissions(a) {
       )
       .join("") ||
       '<div class="muted">还没有文件。将最终版本放进 submission 文件夹。</div>') +
-    '<div class="buttons">' +
+    '<p class="muted">' +
+    (onlyAttachments(a) && a.kind === "work"
+      ? clearNotice
+      : "只交附件时，answer.txt 可以留空或不创建。空白正文会被忽略。") +
+    '</p><div class="buttons">' +
     btn("submission", "打开 submission", a.id) +
     (a.kind === "work"
-      ? btn(
+      ? btn("editAnswer", "编辑正文", a.id, "outline") +
+        btn(
           "draft",
           "保存学习通草稿",
           a.id,
@@ -888,6 +962,9 @@ async function review(id) {
             ? ' <span class="over">已超过上次同步的截止时间</span>'
             : "") +
           "</div>" +
+          (a.attachments_only
+            ? '<p class="over">' + clearNotice + "</p>"
+            : "") +
           a.files
             .map(
               (p) =>
@@ -985,6 +1062,15 @@ async function act(el) {
     return list();
   }
   if (act === "detail") return detail(id);
+  if (act === "editAnswer") return editAnswer(id);
+  if (act === "closeAnswer") return closeAnswer();
+  if (act === "clearAnswer") {
+    answerText.value = "";
+    updateAnswer();
+    answerText.focus();
+    return;
+  }
+  if (act === "saveAnswer") return storeAnswer();
   if (act === "close") return $("drawer").close();
   if (act === "cancel") return $("confirm").close();
   if (act === "copy" || act === "withPrompt")
@@ -1000,7 +1086,7 @@ async function act(el) {
   if (act === "savePrompt") {
     const prompt = $("promptText").value.trim();
     await api("prefs", { prompt });
-    data.prefs.prompt = prompt;
+    data.prefs.prompt = prompt === data.default_prompt ? "" : prompt;
     $("promptEditor").close();
     return toast("提示词已保存到本机");
   }
@@ -1012,11 +1098,17 @@ async function act(el) {
         "保存《" +
           a.title +
           "》的学习通草稿？将上传以下内容，暂不正式提交。\n\n" +
-          a.submission.join("\n"),
+          a.submission.join("\n") +
+          (onlyAttachments(a) ? "\n\n" + clearNotice : ""),
       )
     )
       return;
-    await api("draft", { id, files: a.submission, upload: true });
+    await api("draft", {
+      id,
+      files: a.submission,
+      upload: true,
+      clear_text: onlyAttachments(a),
+    });
     $("drawer").close();
     return load();
   }
@@ -1026,7 +1118,15 @@ async function act(el) {
     if (!$("agree").checked) return;
     el.disabled = true;
     const ids = pending.entries.map((a) => a.id);
-    await api("submit", { ids, token: pending.token, confirmed: true });
+    const clear_ids = pending.entries
+      .filter((a) => a.attachments_only)
+      .map((a) => a.id);
+    await api("submit", {
+      ids,
+      token: pending.token,
+      confirmed: true,
+      clear_ids,
+    });
     picked.clear();
     $("confirm").close();
     $("drawer").close();
@@ -1119,6 +1219,9 @@ $("welcome").onsubmit = async (e) => {
 };
 for (const d of document.querySelectorAll("dialog"))
   d.addEventListener("click", (e) => {
-    if (e.target === d && e.clientX < d.getBoundingClientRect().left) d.close();
+    if (e.target === d && e.clientX < d.getBoundingClientRect().left) {
+      if (d === editor) closeAnswer();
+      else d.close();
+    }
   });
 load().catch(retry);
