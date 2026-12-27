@@ -1,0 +1,15 @@
+.runtime/
+.dev/
+data/
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/
+
+.ruff_cache/
+/给大忙人用的学习通.lnk
+.env
+.env.*
+/作业完成说明*.md
+.python/
+.python312.zip

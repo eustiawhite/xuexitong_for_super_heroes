@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>给大忙人用的学习通 · beta</title>
+    <link rel="icon" type="image/x-icon" href="/web/eustia.ico" />
+    <link rel="stylesheet" href="/web/ink.css" />
+    <script defer src="/web/vendor/markdown-it.min.js"></script>
+    <script defer src="/web/ink.js"></script>
+  </head>
+  <body>
+    <div id="legacy" hidden>
+      程序已更新，当前本机服务仍是旧版。请关闭原启动窗口，重新运行 start.bat
+      后刷新，即可使用新功能。
+    </div>
+    <div id="setup" hidden>
+      <main class="welcome-card">
+        <form id="welcome">
+          <div class="brand">
+            给大忙人用的学习通 <small>beta</small>
+          </div>
+          <img
+            id="meme"
+            src="/web/welcome.jpg"
+            alt="哎我操怎么这么好"
+            width="260"
+            height="258"
+          />
+          <p class="credit">
+            本程序由GPT 6.3Astra独自编写，与真实人物或团体无关。
+          </p>
+          <p class="aside">
+            （可能和Tibo有关，他圣诞节期间发了三次额度重置，■■不知道怎么用完。）
+          </p>
+          <p class="login-hint">
+            在弹出的学习通官网完成登录，回来勾选课程即可同步。
+          </p>
+          <button id="oath" class="primary" type="submit">
+            前往学习通登录　→
+          </button>
+          <button type="button" id="skip" class="text" data-act="enter">
+            先进入工作台，稍后登录
+          </button>
+          <button
+            type="button"
+            class="text"
+            id="logout"
+            data-act="logout"
+            hidden
+          >
+            清除本机登录会话
+          </button>
+          <div id="loginMsg" role="status"></div>
+        </form>
+      </main>
+      <button class="secret" data-act="joke">我庄严宣誓我不干好事</button>
+    </div>
+    <div id="desk" hidden>
+      <header>
+        <div class="bar">
+          <div class="brand">
+            <img src="/web/eustia.png" alt="" />给大忙人用的学习通 <small>beta</small>
+          </div>
+          <nav>
+            <button data-act="courses">课程管理</button
+            ><button data-act="items">作业清单</button
+            ><button data-act="resources">课程资料</button>
+            <button data-act="bin">回收站<span id="binCount"></span></button>
+          </nav>
+          <button class="back-home" data-act="config">返回首页</button>
+        </div>
+      </header>
+      <main class="workspace">
+        <div id="notice" aria-live="polite"></div>
+        <div class="belt">
+          <div>
+            <h2 id="title"></h2>
+            <div id="caption"></div>
+          </div>
+          <div class="buttons" id="operations"></div>
+        </div>
+        <div id="courseHelp" hidden>
+          <strong>建议每次使用前，先点「同步所选课程」。</strong>
+          作业清单不会自动刷新。老师可能会发布新作业或延长截止时间，点「刷新课程」只会更新课程列表。
+        </div>
+        <div id="binHelp" hidden>
+          <strong>不需要做的作业或任务，可以先放在这里。</strong>
+          移入后不再出现在作业清单和统计中，重新同步也会保留这个选择。文件仍在原处，学习通上的提交状态不会改变。
+          误移时点「恢复」即可。恢复后仍受课程勾选和清单筛选条件影响。
+        </div>
+        <section class="tools">
+          <input
+            id="search"
+            type="search"
+            placeholder="搜索"
+            aria-label="搜索"
+          />
+          <select id="course" aria-label="课程筛选"></select>
+          <select id="sort" aria-label="排序"></select>
+          <div id="extras"></div>
+        </section>
+        <div class="filterbar">
+          <div id="filters"></div>
+          <div id="taskHelp" hidden>
+            <button
+              id="taskHint"
+              aria-expanded="false"
+              aria-controls="taskInfo"
+            >
+              ⓘ 为什么显示任务？
+            </button>
+            <section id="taskInfo" hidden>
+              <strong>有些老师会把作业发在「任务」里</strong>
+              <p>
+                例如「论文讲读提交处」属于分组任务。一起显示可以减少漏看。关闭「显示任务」只会隐藏这些活动，普通作业仍然显示。
+              </p>
+              <p>按学习通返回的类型编号分类，不根据标题猜测。</p>
+              <div id="typeGroups"></div>
+              <p>
+                未识别的编号暂列为「课堂活动」。如果老师在通知或其他类型里布置作业，「仅作业类任务」会漏掉它们，建议用「全部任务类型」核对。
+              </p>
+            </section>
+          </div>
+        </div>
+        <section id="batch" hidden aria-label="作业批量操作">
+          <div class="pending-help">
+            <b>待拍板</b> 表示本地 submission
+            文件夹里已有文件，等你核对后决定是否提交。保存了草稿也会显示这个状态，正式提交后才算已交。
+            <div class="busy-tip"><strong>给真正的大忙人：</strong>你可以直接勾选所有未提交作业，带提示词地复制给你的AI助手——提示词中说明了不会进行未批准的提交</div>
+          </div>
+          <div class="batch-actions">
+            <div class="batch-selection">
+              <label class="option"><input id="pickAll" type="checkbox" />全选当前列表</label>
+              <span id="picked" aria-live="polite"></span>
+            </div>
+            <div class="batch-action">
+              <button data-act="copy" class="outline" aria-describedby="copyHelp">复制</button>
+              <div class="action-help">
+                <button type="button" class="info-trigger" aria-label="复制说明"
+                  aria-describedby="copyHelp" aria-expanded="false"><span aria-hidden="true">i</span></button>
+                <div id="copyHelp" role="tooltip" hidden>只复制勾选的作业或任务名称，每行一个。</div>
+              </div>
+            </div>
+            <div class="batch-action">
+              <button data-act="withPrompt" class="outline" aria-describedby="promptHelp">带提示词的复制</button>
+              <div class="action-help">
+                <button type="button" class="info-trigger" aria-label="带提示词的复制说明"
+                  aria-describedby="promptHelp" aria-expanded="false"><span aria-hidden="true">i</span></button>
+                <div id="promptHelp" role="tooltip" hidden>复制所选名称、课程、作业目录和提示词，并附上适用的草稿命令。复制时不会上传文件或提交作业。</div>
+              </div>
+            </div>
+            <button data-act="editPrompt" class="text">编辑提示词</button>
+            <div class="batch-action">
+              <button data-act="submitPicked" class="primary" aria-describedby="submitHelp">提交</button>
+              <div class="action-help">
+                <button type="button" class="info-trigger" aria-label="提交说明"
+                  aria-describedby="submitHelp" aria-expanded="false"><span aria-hidden="true">i</span></button>
+                <div id="submitHelp" role="tooltip" hidden>只提交已勾选且处于「待拍板」状态的普通作业。核对文件并确认后才会正式提交，课堂任务会跳过。</div>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="list"></section>
+        <footer>
+          本机归档 &nbsp; / &nbsp;
+          <button data-act="root" class="text">打开数据目录</button>
+        </footer>
+      </main>
+    </div>
+    <dialog id="promptEditor" aria-labelledby="promptTitle">
+      <h2 id="promptTitle">编辑提示词</h2>
+      <p class="muted">
+        仅保存在本机。复制时自动附上所选名称、课程、目录和适用的草稿命令。复制本身不会上传文件。
+      </p>
+      <textarea
+        id="promptText"
+        aria-label="提示词正文"
+        maxlength="20000"
+      ></textarea>
+      <div class="buttons">
+        <button data-act="resetPrompt" class="text">恢复默认</button>
+        <button data-act="closePrompt">取消</button>
+        <button data-act="savePrompt" class="primary">保存提示词</button>
+      </div>
+    </dialog>
+    <dialog id="drawer"></dialog>
+    <dialog id="confirm"></dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

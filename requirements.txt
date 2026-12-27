@@ -1,0 +1,8 @@
+fastapi==0.165.2
+uvicorn==0.55.0
+playwright==1.65.3
+beautifulsoup4==4.15.0
+markdownify==1.2.4
+python-multipart==0.0.34
+pytest==9.2.0
+httpx==0.29.0
