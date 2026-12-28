@@ -12,30 +12,26 @@
 
 **Windows 10/11 x64 · Microsoft Edge**
 
-1. 在 GitHub 点 **Code → Download ZIP**，将压缩包完整解压到有写入权限的文件夹。
-2. 首次使用双击 **`install.bat`**，等窗口显示「准备完成」。有无 Python 都可以直接运行。安装程序优先复用本机兼容的 Python，找不到时自动下载并校验 Python 3.12。依赖独立安装在项目的 `.venv` 中，不修改全局 Python 环境。自带 `.runtime` 的便携版可跳过这步。
-3. 双击 **`start.bat`**。若浏览器没有自动打开，请访问 [本机工作台](http://127.0.0.1:8768/)。使用期间保持启动窗口运行，结束时在窗口中按 Ctrl+C。
+1. [下载主分支 ZIP（约 60 MB）](https://github.com/eustiawhite/xuexitong_for_super_heroes/archive/refs/heads/main.zip)，或在 GitHub 点 **Code → Download ZIP**。把外层 ZIP 完整解压到可写的文件夹，里面的 `runtime.zip` 保持原样。
+2. 双击 **`start.bat`**。首次启动会校验并解压随附的 Python 和依赖到 `.runtime`，完成后自动打开工作台。以后也只需双击它。无需安装 Python，无需先运行 `install.bat`。
+3. 若浏览器没有自动打开，请访问 [本机工作台](http://127.0.0.1:8768/)。使用期间保持启动窗口运行，退出时在窗口中按 Ctrl+C。
+
+准备环境和查看本地归档可离线进行。登录、同步、下载资料、暂存和提交需要联网。首次解压后，运行环境约占 150 MB，另请为课程附件和作业预留空间。
+
+### 两个版本怎么选
+
+| 版本 | 适用场景 | 使用方法 |
+| --- | --- | --- |
+| [`main` 随附运行环境](https://github.com/eustiawhite/xuexitong_for_super_heroes/tree/main) | 希望下载后直接启动，或安装依赖时网络不稳定 | 解压后双击 `start.bat` |
+| [`online-install` 在线安装版](https://github.com/eustiawhite/xuexitong_for_super_heroes/tree/online-install) | 希望下载较小的源码包，复用本机兼容的 Python | [下载在线安装版 ZIP](https://github.com/eustiawhite/xuexitong_for_super_heroes/archive/refs/heads/online-install.zip)，先运行 `install.bat` 联网准备 `.venv`，再运行 `start.bat` |
 
 <details>
-<summary>已装 Python 会重复下载吗？怎样修复环境？</summary>
+<summary>首次启动失败、校验失败或更新版本怎么办？</summary>
 
-- 已有便携环境 `.runtime` 时直接使用。已有 `.venv` 时检查该环境并按需补齐依赖。
-- 首次安装会查找 Windows 的 `py` 启动器、PATH 和注册表中可用的解释器。支持常规 64 位 x86 版 CPython 3.11.5 至 3.14.x，需包含 `venv` 和 `ensurepip`。使用本机解释器时，无需再下载 Python，首次安装依赖通常仍需联网。
-- 找不到兼容解释器时，脚本从 NuGet 下载 Python 3.12.10 到本项目，校验 SHA-256 后解压到 `.python`，再用它创建 `.venv`。请保留 `.python` 目录。
-- 虚拟环境仍依赖创建它的 Python。若卸载了本机 Python 或移动了项目导致启动失败，先关闭程序，把 `.venv` 改名备份，再运行 `install.bat`。保留 `data/`，里面有作业和登录会话。
-
-</details>
-
-<details>
-<summary>想手动创建虚拟环境？</summary>
-
-在解压后的项目根目录打开 PowerShell。以下以已安装 Python 3.12 和 `py` 启动器为例。
-
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\start.bat
-```
+- 请先完整解压外层 ZIP。不要在压缩软件中直接运行，尽量使用较短的目录路径。请保留 `runtime.zip` 以便修复。
+- `main` 的 `install.bat` 可单独运行，只准备或检查环境，不打开工作台。首次解压前会比对随脚本记录的 SHA-256。若不匹配，请从同一版重新下载完整 ZIP。
+- 如果 `.runtime` 损坏或版本不匹配，关闭程序，把 `.runtime` 改名备份，重新运行 `start.bat`。意外中断时可能残留 `.runtime-tmp-*` 临时目录，下次启动不会使用未完成的环境。
+- 升级前先退出旧版、备份 `data/`。将新版解压到新文件夹，若要沿用同一账号的归档，复制旧版的 `data/` 到新版根目录即可。不要分享这个文件夹，里面有登录会话和个人资料。
 
 </details>
 
@@ -125,10 +121,16 @@ data/
 
 ## 测试
 
-在已安装依赖的源码目录运行。便携版可将解释器路径换成 `.\.runtime\python.exe`。
+主分支首次启动或运行 `install.bat` 后，在项目根目录打开 PowerShell。
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q
+.\.runtime\python.exe -m pytest -q
 ```
 
 测试使用临时归档和本地模拟页面，需安装 Edge，无需登录学习通。测试不会提交真实作业，学校定制页面和平台更新仍可能影响兼容性。
+
+## 运行包来源与维护
+
+`runtime.zip` 包含 [Python 3.12.10 Windows x64 嵌入版](https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip) 和 [锁定版本与 SHA-256 的依赖](tools/runtime.lock)。Python 许可在 `.runtime/LICENSE.txt`，第三方许可随包保留在对应的 `.dist-info` 及 Playwright 驱动目录中。
+
+维护者可在有 pip 的 Python 3.12 环境中运行 `py -3.12 tools/build_runtime.py` 重建。脚本只读取经过校验的公开发行包，不读取本机的 `.runtime` 或 `data/`。如已下载全部原始包，可把所在目录作为唯一参数。重新打包后核对输出的 SHA-256、更新 `install.bat` 的 `BUNDLE_SHA256`，再在干净目录测试。日常使用无需重建。

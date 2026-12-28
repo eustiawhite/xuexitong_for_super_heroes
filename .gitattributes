@@ -1,2 +1,3 @@
 # Keep CRLF in the stored batch scripts so GitHub ZIP downloads work in cmd.exe.
 *.bat -text whitespace=cr-at-eol
+runtime.zip binary
