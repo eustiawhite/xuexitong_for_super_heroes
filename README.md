@@ -13,13 +13,23 @@
 **Windows 10/11 x64 · Microsoft Edge**
 
 1. 在 GitHub 点 **Code → Download ZIP**，将压缩包完整解压到有写入权限的文件夹。
-2. 首次使用双击 **`install.bat`**，等窗口显示「准备完成」。它从 NuGet 下载并校验 Python 3.12，再从 Python 包索引安装依赖，全部放在本项目目录。已有 `.runtime` 的便携版可跳过这步。
+2. 首次使用双击 **`install.bat`**，等窗口显示「准备完成」。有无 Python 都可以直接运行。安装程序优先复用本机兼容的 Python，找不到时自动下载并校验 Python 3.12。依赖独立安装在项目的 `.venv` 中，不修改全局 Python 环境。自带 `.runtime` 的便携版可跳过这步。
 3. 双击 **`start.bat`**。若浏览器没有自动打开，请访问 [本机工作台](http://127.0.0.1:8768/)。使用期间保持启动窗口运行，结束时在窗口中按 Ctrl+C。
 
 <details>
-<summary>已有 Python 3.12，想手动安装？</summary>
+<summary>已装 Python 会重复下载吗？怎样修复环境？</summary>
 
-在解压后的项目根目录打开 PowerShell，执行以下命令。
+- 已有便携环境 `.runtime` 时直接使用。已有 `.venv` 时检查该环境并按需补齐依赖。
+- 首次安装会查找 Windows 的 `py` 启动器、PATH 和注册表中可用的解释器。支持常规 64 位 x86 版 CPython 3.11.5 至 3.14.x，需包含 `venv` 和 `ensurepip`。使用本机解释器时，无需再下载 Python，首次安装依赖通常仍需联网。
+- 找不到兼容解释器时，脚本从 NuGet 下载 Python 3.12.10 到本项目，校验 SHA-256 后解压到 `.python`，再用它创建 `.venv`。请保留 `.python` 目录。
+- 虚拟环境仍依赖创建它的 Python。若卸载了本机 Python 或移动了项目导致启动失败，先关闭程序，把 `.venv` 改名备份，再运行 `install.bat`。保留 `data/`，里面有作业和登录会话。
+
+</details>
+
+<details>
+<summary>想手动创建虚拟环境？</summary>
+
+在解压后的项目根目录打开 PowerShell。以下以已安装 Python 3.12 和 `py` 启动器为例。
 
 ```powershell
 py -3.12 -m venv .venv
